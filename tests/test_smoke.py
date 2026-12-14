@@ -5406,3 +5406,80 @@ def test_run_discogs_mirror_never_publishes_a_second_copy_of_one_discogs_listing
     assert store.rows[11]["listing_status"] == "Draft", "The duplicate comes down and stays down"
     dm.run_discogs_mirror(store, "someone", token="t")
     assert store.rows[11]["listing_status"] == "Draft", "...on the next run too"
+
+
+def _load_listing_pages_script(monkeypatch):
+    # scripts/generate_listing_pages.py reads SUPABASE_URL/ANON_KEY at import.
+    import importlib.util
+    monkeypatch.setenv("SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setenv("SUPABASE_ANON_KEY", "anon-test")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    spec = importlib.util.spec_from_file_location(
+        "generate_listing_pages_script", os.path.join(repo_root, "scripts", "generate_listing_pages.py")
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_listing_pages_fetch_reads_past_the_1000_row_cap(monkeypatch):
+    # 2026-12-09: Supabase returns at most 1,000 rows per request. With the
+    # Discogs mirror the store has ~2,100 products, and the listing-page job
+    # only ever saw the first 1,000 ("Generated 999 listing page(s)"), so
+    # about half the live records had no public page or sitemap entry.
+    mod = _load_listing_pages_script(monkeypatch)
+    all_rows = [{"id": i} for i in range(1, 2301)]
+    calls = []
+
+    class _Resp:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._rows
+
+    def fake_get(url, headers=None, params=None, timeout=None):
+        calls.append(dict(params))
+        offset = int(params.get("offset", 0))
+        limit = min(int(params.get("limit", 1000)), 1000)
+        return _Resp(all_rows[offset:offset + limit])
+
+    monkeypatch.setattr(mod.requests, "get", fake_get)
+    rows = mod.fetch_all("products", "id", {"order": "updated_at.desc"})
+    assert [r["id"] for r in rows] == list(range(1, 2301))
+    # Paging needs a stable order with a unique tie-breaker, or rows that
+    # share an updated_at can repeat or be skipped across pages.
+    assert all(c["order"] == "updated_at.desc,id.desc" for c in calls)
+
+
+def test_listing_pages_fetch_drops_a_row_repeated_across_pages(monkeypatch):
+    # A product edited between page requests jumps to the front of an
+    # updated_at order and can come back twice; the index and sitemap
+    # should still list it once.
+    mod = _load_listing_pages_script(monkeypatch)
+    pages = [[{"id": i} for i in range(1, 1001)], [{"id": 1000}, {"id": 1001}], []]
+
+    class _Resp:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self._rows
+
+    monkeypatch.setattr(mod.requests, "get", lambda *a, **k: _Resp(pages.pop(0)))
+    rows = mod.fetch_all("products", "id")
+    assert [r["id"] for r in rows] == list(range(1, 1002))
+
+
+def test_listing_pages_job_stops_on_empty_product_list(monkeypatch):
+    mod = _load_listing_pages_script(monkeypatch)
+    monkeypatch.setattr(mod, "fetch_all", lambda *a, **k: [])
+    import pytest
+    with pytest.raises(SystemExit):
+        mod.main()

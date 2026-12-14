@@ -55,13 +55,43 @@ PRODUCTS_SELECT = (
 PUBLIC_EVER_STATUSES = {"Live", "Pending Pickup/Payment", "Sold"}
 
 
+PAGE_SIZE = 1000  # Supabase returns at most 1,000 rows per request
+
+
 def fetch_all(table, select, extra_params=None):
+    # Read every row, a page at a time. One plain request stops at 1,000
+    # rows, which once left about half the store without a public page.
+    # A failed page raises, so the job stops instead of writing (and
+    # pruning) pages from a partial list.
     params = {"select": select}
     if extra_params:
         params.update(extra_params)
-    r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=HEADERS, params=params, timeout=REQUEST_TIMEOUT)
-    r.raise_for_status()
-    return r.json()
+    # A unique tie-breaker keeps the order stable between pages, so rows
+    # that share a timestamp aren't repeated or skipped.
+    order = params.get("order", "")
+    if not order:
+        params["order"] = "id.asc"
+    elif not any(part.split(".")[0] == "id" for part in order.split(",")):
+        params["order"] = order + ",id.desc"
+    rows, offset = [], 0
+    while True:
+        page = dict(params, limit=str(PAGE_SIZE), offset=str(offset))
+        r = requests.get(f"{SUPABASE_URL}/rest/v1/{table}", headers=HEADERS, params=page, timeout=REQUEST_TIMEOUT)
+        r.raise_for_status()
+        batch = r.json()
+        # Stop on an empty page, not a short one: if the server's row cap
+        # is ever set below PAGE_SIZE, a short page doesn't mean the end.
+        if not batch:
+            # A row edited between page requests can show up twice; keep
+            # the first copy so the index and sitemap list it once.
+            seen, unique = set(), []
+            for r in rows:
+                if r["id"] not in seen:
+                    seen.add(r["id"])
+                    unique.append(r)
+            return unique
+        rows.extend(batch)
+        offset += len(batch)
 
 
 def money(v):
@@ -208,6 +238,10 @@ def main():
 
     products = fetch_all("products", PRODUCTS_SELECT, {"order": "updated_at.desc"})
     sellers = {s["id"]: s.get("store_name") for s in fetch_all("sellers", "id,store_name")}
+    if not products:
+        # An empty answer means a key or access problem, not an empty
+        # store. Stop rather than commit an empty index and sitemap.
+        raise SystemExit("No products came back from Supabase; nothing was written.")
 
     relevant = [p for p in products if (p.get("listing_status") or "") in PUBLIC_EVER_STATUSES]
 

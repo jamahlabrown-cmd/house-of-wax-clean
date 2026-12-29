@@ -2661,11 +2661,6 @@
     <priority>0.6</priority>
   </url>
   <url>
-    <loc>https://shophouseofwax.com/listings/1712.html</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
     <loc>https://shophouseofwax.com/listings/1711.html</loc>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
@@ -3122,11 +3117,6 @@
   </url>
   <url>
     <loc>https://shophouseofwax.com/listings/1614.html</loc>
-    <changefreq>weekly</changefreq>
-    <priority>0.6</priority>
-  </url>
-  <url>
-    <loc>https://shophouseofwax.com/listings/1613.html</loc>
     <changefreq>weekly</changefreq>
     <priority>0.6</priority>
   </url>
